@@ -1,0 +1,6 @@
+relay=http://127.0.0.1:18787
+space=spc_01a26ea7-337e-75ee-ba4b-1355155928b2
+device=dev_01a26ea7-337c-72c1-8d42-3b7769cf8e78
+cursor=10
+outbox=1
+notes=3

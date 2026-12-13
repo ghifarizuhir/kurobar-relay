@@ -1,0 +1,125 @@
+use chrono::{DateTime, Utc};
+use kurobar_protocol::OpEnvelope;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSpaceRequest {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub ed25519_pub: String,
+    pub x25519_pub: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreateSpaceResponse {
+    pub space_id: String,
+    pub device_id: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct CreatePairingRequest {
+    pub ttl_seconds: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CreatePairingResponse {
+    pub pairing_id: String,
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JoinPairingRequest {
+    pub token: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub ed25519_pub: String,
+    pub x25519_pub: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JoinPairingResponse {
+    pub device_id: String,
+    pub space_id: String,
+    pub peer_x25519_pub: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PendingDevice {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub ed25519_pub: String,
+    pub x25519_pub: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PairingStatusResponse {
+    pub pairing_id: String,
+    pub status: String,
+    pub expires_at: DateTime<Utc>,
+    pub pending_device: Option<PendingDevice>,
+    pub wrapped_key: Option<String>,
+    pub peer_x25519_pub: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApprovePairingRequest {
+    pub wrapped_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadOpsRequest {
+    pub ops: Vec<OpEnvelope>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AcceptedOp {
+    pub op_id: String,
+    pub seq: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UploadOpsResponse {
+    pub accepted: Vec<AcceptedOp>,
+    pub duplicates: Vec<AcceptedOp>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SeqEnvelope {
+    pub seq: i64,
+    pub envelope: OpEnvelope,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpsResponse {
+    pub ops: Vec<SeqEnvelope>,
+    pub next: i64,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DeviceView {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub ed25519_pub: String,
+    pub x25519_pub: String,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WrappedKeyView {
+    pub epoch: i32,
+    pub wrapped_key: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KeysResponse {
+    pub keys: Vec<WrappedKeyView>,
+}

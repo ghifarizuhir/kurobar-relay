@@ -1,0 +1,22 @@
+[
+  {
+    "created_at": "2026-12-13T09:06:21.182966Z",
+    "ed25519_pub": "sFJZzuPZGh5IkdCOpgXUSCYpqv7K1btVxd5nn_Xn_N8",
+    "id": "dev_01a26ea7-337c-72c1-8d42-3b7769cf8e78",
+    "last_seen_at": null,
+    "name": "desktop",
+    "platform": "cli",
+    "revoked_at": null,
+    "x25519_pub": "od-qJ1s4S3gWQjF1h6R5wWns7Kyhh3xKHZfKN1Ce9E4"
+  },
+  {
+    "created_at": "2026-12-13T09:06:22.232523Z",
+    "ed25519_pub": "oLw6q_Hxa_W9mviaAbdlzBd8I11OQfQHO6aHKhRoWng",
+    "id": "dev_01a26ea7-3793-70b7-a9a6-c066c7c59c3b",
+    "last_seen_at": null,
+    "name": "phone",
+    "platform": "cli",
+    "revoked_at": null,
+    "x25519_pub": "RY-99YJ3wCuzL0-4YE6MeV9G9r9FpWdJhLEqXSCHNDo"
+  }
+]

@@ -1,0 +1,12 @@
+== build ==
+== start relay ==
+== create device A ==
+== pair device B ==
+== A -> B ==
+== B -> A ==
+== offline queue + relay restart ==
+== websocket watch ==
+== devices ==
+
+PASS: iteration 2 e2e
+artifacts: /tmp/opencode/kurobar-e2e
