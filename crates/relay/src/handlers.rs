@@ -41,6 +41,7 @@ type PairingStatusRow = (
     Option<String>,
     String,
     Option<Vec<u8>>,
+    Option<i32>,
 );
 
 type PendingDeviceRow = (String, String, String, Vec<u8>, Vec<u8>);
@@ -278,7 +279,7 @@ pub async fn pairing_status(
 ) -> ApiResult<Json<PairingStatusResponse>> {
     let row: Option<PairingStatusRow> = sqlx::query_as(
         "SELECT space_id, token_hash, expires_at, used_at, approved_at,
-                pending_device_id, created_by, wrapped_key
+                pending_device_id, created_by, wrapped_key, wrapped_epoch
          FROM pairings WHERE id = $1",
     )
     .bind(&pairing_id)
@@ -294,6 +295,7 @@ pub async fn pairing_status(
         pending_device_id,
         created_by,
         wrapped_key,
+        wrapped_epoch,
     )) = row
     else {
         return Err(ApiError::not_found("pairing not found"));
@@ -355,6 +357,7 @@ pub async fn pairing_status(
         expires_at,
         pending_device,
         wrapped_key: wrapped_key.map(|bytes| b64_encode(&bytes)),
+        wrapped_epoch,
         peer_x25519_pub: Some(b64_encode(&peer_x25519)),
     }))
 }
@@ -400,24 +403,32 @@ pub async fn approve_pairing(
     }
     let pending_device_id =
         pending_device_id.ok_or_else(|| ApiError::conflict("no device has joined"))?;
+    let current_epoch: i32 = sqlx::query_scalar("SELECT current_epoch FROM spaces WHERE id = $1")
+        .bind(&space_id)
+        .fetch_one(&mut *tx)
+        .await?;
 
     sqlx::query(
-        "INSERT INTO device_keys (space_id, device_id, epoch, wrapped_key)
-         VALUES ($1, $2, 1, $3)
+        "INSERT INTO device_keys (space_id, device_id, epoch, wrapped_key, from_device_id)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (space_id, device_id, epoch)
-         DO UPDATE SET wrapped_key = excluded.wrapped_key",
+         DO UPDATE SET wrapped_key = excluded.wrapped_key,
+                       from_device_id = excluded.from_device_id",
     )
     .bind(&space_id)
     .bind(&pending_device_id)
+    .bind(current_epoch)
     .bind(&wrapped_key)
+    .bind(&created_by)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
         "UPDATE pairings
-         SET approved_at = now(), used_at = now(), wrapped_key = $1
-         WHERE id = $2",
+         SET approved_at = now(), used_at = now(), wrapped_key = $1, wrapped_epoch = $2
+         WHERE id = $3",
     )
     .bind(&wrapped_key)
+    .bind(current_epoch)
     .bind(&pairing_id)
     .execute(&mut *tx)
     .await?;
@@ -447,7 +458,7 @@ pub async fn get_keys(
         return Err(ApiError::forbidden("wrong space"));
     }
     let rows = sqlx::query(
-        "SELECT epoch, wrapped_key FROM device_keys
+        "SELECT epoch, wrapped_key, from_device_id FROM device_keys
          WHERE space_id = $1 AND device_id = $2 ORDER BY epoch",
     )
     .bind(&space_id)
@@ -460,6 +471,7 @@ pub async fn get_keys(
             Ok(WrappedKeyView {
                 epoch: row.try_get("epoch")?,
                 wrapped_key: b64_encode(row.try_get::<Vec<u8>, _>("wrapped_key")?.as_slice()),
+                from_device_id: row.try_get("from_device_id")?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -687,18 +699,124 @@ pub async fn revoke_device(
     if auth.space_id != space_id {
         return Err(ApiError::forbidden("wrong space"));
     }
+    let mut tx = state.db.begin().await?;
     let updated = sqlx::query(
         "UPDATE devices SET revoked_at = now()
          WHERE id = $1 AND space_id = $2 AND revoked_at IS NULL",
     )
     .bind(&target_device_id)
     .bind(&space_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(ApiError::not_found("device not found or already revoked"));
     }
+    sqlx::query("DELETE FROM device_status WHERE space_id = $1 AND device_id = $2")
+        .bind(&space_id)
+        .bind(&target_device_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM remote_commands
+         WHERE space_id = $1 AND (target_device_id = $2 OR from_device_id = $2)",
+    )
+    .bind(&space_id)
+    .bind(&target_device_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM device_keys WHERE space_id = $1 AND device_id = $2")
+        .bind(&space_id)
+        .bind(&target_device_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    state.publish(
+        &space_id,
+        ServerEvent::DeviceRevoked {
+            device_id: target_device_id.clone(),
+        },
+    );
+    tracing::info!(space = %space_id, device = %target_device_id, "device revoked");
     Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn post_keys(
+    State(state): State<AppState>,
+    Path(space_id): Path<String>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let auth = authenticate_http(&state, &headers, &method, &uri, &body).await?;
+    if auth.space_id != space_id {
+        return Err(ApiError::forbidden("wrong space"));
+    }
+    if !state.rate.allow(&auth.device_id, "keys", 10) {
+        return Err(ApiError::rate_limited("key upload rate limit"));
+    }
+    let req: UploadKeysRequest = parse_body(&body)?;
+    if req.epoch == 0 || req.epoch > 1_000_000 {
+        return Err(ApiError::bad_request("invalid epoch"));
+    }
+    if req.keys.len() > 64 {
+        return Err(ApiError::bad_request("at most 64 keys per request"));
+    }
+
+    let mut tx = state.db.begin().await?;
+    for entry in &req.keys {
+        validate_device(&entry.device_id)?;
+        if entry.device_id == auth.device_id {
+            return Err(ApiError::bad_request("cannot wrap a key for this device"));
+        }
+        let target: Option<Option<chrono::DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT revoked_at FROM devices WHERE id = $1 AND space_id = $2")
+                .bind(&entry.device_id)
+                .bind(&space_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(revoked_at) = target else {
+            return Err(ApiError::not_found("target device not found"));
+        };
+        if revoked_at.is_some() {
+            return Err(ApiError::conflict("target device is revoked"));
+        }
+        let wrapped = b64_decode(&entry.wrapped_key)
+            .map_err(|e| ApiError::bad_request(format!("wrapped_key: {e}")))?;
+        if wrapped.is_empty() || wrapped.len() > MAX_PRESENCE_BLOB {
+            return Err(ApiError::bad_request("wrapped_key has an invalid size"));
+        }
+        sqlx::query(
+            "INSERT INTO device_keys
+                (space_id, device_id, epoch, wrapped_key, from_device_id)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (space_id, device_id, epoch) DO UPDATE SET
+                wrapped_key = excluded.wrapped_key,
+                from_device_id = excluded.from_device_id",
+        )
+        .bind(&space_id)
+        .bind(&entry.device_id)
+        .bind(req.epoch as i32)
+        .bind(wrapped)
+        .bind(&auth.device_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("UPDATE spaces SET current_epoch = GREATEST(current_epoch, $2) WHERE id = $1")
+        .bind(&space_id)
+        .bind(req.epoch as i32)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    tracing::info!(
+        space = %space_id,
+        from = %auth.device_id,
+        epoch = req.epoch,
+        targets = req.keys.len(),
+        "space keys rotated"
+    );
+    Ok(Json(json!({ "ok": true, "epoch": req.epoch })))
 }
 
 const MAX_PRESENCE_BLOB: usize = 16 * 1024;
@@ -729,6 +847,9 @@ pub async fn put_status(
     let auth = authenticate_http(&state, &headers, &method, &uri, &body).await?;
     if auth.space_id != space_id {
         return Err(ApiError::forbidden("wrong space"));
+    }
+    if !state.rate.allow(&auth.device_id, "status", 90) {
+        return Err(ApiError::rate_limited("status rate limit"));
     }
     let req: PutStatusRequest = parse_body(&body)?;
     validate_id(&req.kind, "kind")?;
@@ -763,6 +884,13 @@ pub async fn put_status(
     .bind(req.updated_at)
     .execute(&state.db)
     .await?;
+    let _ = sqlx::query(
+        "DELETE FROM device_status
+         WHERE space_id = $1 AND received_at < now() - interval '5 minutes'",
+    )
+    .bind(&space_id)
+    .execute(&state.db)
+    .await;
 
     Ok(Json(json!({ "ok": true, "updated_at": req.updated_at })))
 }
@@ -831,6 +959,9 @@ pub async fn post_command(
     if req.target_device_id == auth.device_id {
         return Err(ApiError::bad_request("cannot target this device"));
     }
+    if !state.rate.allow(&auth.device_id, "command", 60) {
+        return Err(ApiError::rate_limited("command rate limit"));
+    }
 
     let target: Option<Option<chrono::DateTime<Utc>>> =
         sqlx::query_scalar("SELECT revoked_at FROM devices WHERE id = $1 AND space_id = $2")
@@ -887,6 +1018,14 @@ pub async fn post_command(
     .bind(&space_id)
     .execute(&state.db)
     .await;
+
+    tracing::info!(
+        space = %space_id,
+        from = %auth.device_id,
+        target = %req.target_device_id,
+        seq,
+        "remote command queued"
+    );
 
     Ok(Json(PostCommandResponse { seq }))
 }

@@ -13,6 +13,7 @@ pub enum ApiError {
     NotFound(String),
     Conflict(String),
     TooLarge(String),
+    RateLimited(String),
     Internal(String),
 }
 
@@ -41,6 +42,10 @@ impl ApiError {
         Self::TooLarge(message.into())
     }
 
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::RateLimited(message.into())
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::Internal(message.into())
     }
@@ -57,6 +62,7 @@ impl IntoResponse for ApiError {
             Self::TooLarge(message) => {
                 (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
             }
+            Self::RateLimited(message) => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", message),
             Self::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, "internal", message),
         };
         (status, Json(json!({ "error": code, "message": message }))).into_response()

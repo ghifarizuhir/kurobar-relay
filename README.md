@@ -14,6 +14,9 @@ media titles, volume, command arguments, or the space key.
 - `crates/cli` — `kurobar-cli` for init/pair/join/note/sync/watch.
 - `migrations/0001_init.sql` — spaces, devices, pairings, device keys, ops.
 - `migrations/0002_presence.sql` — device status, remote commands.
+- `migrations/0003_key_rotation.sql` — wrapped key sender.
+- `migrations/0004_pair_epoch.sql` — pairing key epoch.
+- `migrations/0005_space_epoch.sql` — current space epoch.
 - `docs/protocol-v1.md` — protocol, auth, pairing, ops, status/commands, WS.
 - `scripts/iteration2-e2e.sh` — two-device end-to-end test.
 
@@ -110,6 +113,7 @@ The script verifies:
 | `GET` | `/v1/pairings/{id}?token=...` |
 | `POST` | `/v1/pairings/{id}/approve` |
 | `GET` | `/v1/spaces/{space}/keys` |
+| `POST` | `/v1/spaces/{space}/keys` |
 | `POST` | `/v1/spaces/{space}/ops` |
 | `GET` | `/v1/spaces/{space}/ops?since=&limit=` |
 | `GET` | `/v1/spaces/{space}/devices` |
@@ -132,6 +136,11 @@ cargo test --workspace
 ```
 
 ## Security notes (v1)
+
+- Revoking a device deletes its wrapped keys, presence, and queued commands,
+  closes its WebSocket, and rotates the space key to a new epoch.
+- Rate limits: status 90/min, commands 60/min, key uploads 10/min per device
+  (in-memory fixed window).
 
 - Static X25519 keys; no key epochs/rotation yet.
 - Nonce replay cache is in memory; relay restart resets the window.

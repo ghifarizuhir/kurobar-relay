@@ -84,6 +84,7 @@ METHOD\nPATH_AND_QUERY\nBASE64(SHA256(BODY))\nTIMESTAMP\nNONCE
 | `GET` | `/v1/pairings/{id}` | token or creator | Pairing status / wrapped key |
 | `POST` | `/v1/pairings/{id}/approve` | creator | Store wrapped key |
 | `GET` | `/v1/spaces/{space}/keys` | yes | Wrapped keys for this device |
+| `POST` | `/v1/spaces/{space}/keys` | yes | Upload wrapped keys for an epoch |
 | `POST` | `/v1/spaces/{space}/ops` | yes | Upload encrypted ops |
 | `GET` | `/v1/spaces/{space}/ops?since=&limit=` | yes | Backfill |
 | `GET` | `/v1/spaces/{space}/devices` | yes | Device list |
@@ -112,6 +113,7 @@ Pairing status:
     "x25519_pub": "..."
   },
   "wrapped_key": "base64...",
+  "wrapped_epoch": 3,
   "peer_x25519_pub": "base64..."
 }
 ```
@@ -172,7 +174,38 @@ derived, never transmitted.
 
 ---
 
-### 7.1 Presence and remote commands
+### 7.1 Key rotation and epochs
+
+The space key is versioned. Pairing starts at epoch 1. `spaces.current_epoch`
+tracks the newest epoch, and `pairings.wrapped_epoch` tells the joining device
+which epoch its wrapped key belongs to.
+
+- `POST /v1/spaces/{space}/keys` body:
+
+```json
+{
+  "epoch": 4,
+  "keys": [
+    { "device_id": "dev_phone", "wrapped_key": "base64..." }
+  ]
+}
+```
+
+- The rotating device generates a random 32-byte key, wraps it for every other
+  active device with X25519 (`wrap_epoch_key`, AAD
+  `kurobar-epoch-key-v1:{space}:{epoch}:{target}`), uploads the batch, then
+  starts encrypting new ops with that epoch.
+- `GET /keys` returns `{epoch, wrapped_key, from_device_id}` rows for the
+  authenticated device.
+- `approve_pairing` stores the wrapped key at `spaces.current_epoch`, and the
+  pairing status returns `wrapped_epoch`. The host also uploads wrapped keys
+  for older epochs so a new device can read history.
+- Ops carry `epoch`; clients keep a key history and decrypt each op with the
+  key for its epoch.
+- Revoking a device rotates to `current_epoch + 1` and deletes the revoked
+  device's wrapped keys.
+
+### 7.2 Presence and remote commands
 
 Status is ephemeral; the relay keeps only the latest row per
 `(space, device, kind)`.

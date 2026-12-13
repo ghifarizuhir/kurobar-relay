@@ -161,6 +161,18 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             }
             event = events.recv() => {
                 match event {
+                    Ok(crate::ServerEvent::DeviceRevoked { device_id })
+                        if device_id == device.device_id =>
+                    {
+                        let _ = sender
+                            .send(Message::Text(
+                                json!({"type":"revoked","device_id":device_id})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await;
+                        break;
+                    }
                     Ok(event) => {
                         match serde_json::to_string(&event) {
                             Ok(text) => {

@@ -63,6 +63,7 @@ pub struct PairingStatusResponse {
     pub expires_at: DateTime<Utc>,
     pub pending_device: Option<PendingDevice>,
     pub wrapped_key: Option<String>,
+    pub wrapped_epoch: Option<i32>,
     pub peer_x25519_pub: Option<String>,
 }
 
@@ -116,6 +117,19 @@ pub struct DeviceView {
 #[derive(Debug, Serialize)]
 pub struct WrappedKeyView {
     pub epoch: i32,
+    pub wrapped_key: String,
+    pub from_device_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UploadKeysRequest {
+    pub epoch: u32,
+    pub keys: Vec<DeviceWrappedKey>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeviceWrappedKey {
+    pub device_id: String,
     pub wrapped_key: String,
 }
 

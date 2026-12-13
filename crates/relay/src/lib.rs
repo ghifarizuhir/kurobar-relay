@@ -36,6 +36,33 @@ pub enum ServerEvent {
         pairing_id: String,
         device_id: String,
     },
+    DeviceRevoked {
+        device_id: String,
+    },
+}
+
+#[derive(Default)]
+pub struct RateLimiter {
+    buckets: DashMap<(String, String), (i64, u32)>,
+}
+
+impl RateLimiter {
+    /// Coarse fixed-window limiter, one bucket per device+action.
+    pub fn allow(&self, device_id: &str, action: &str, per_minute: u32) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        let mut entry = self
+            .buckets
+            .entry((device_id.to_string(), action.to_string()))
+            .or_insert((now, 0));
+        if now - entry.0 >= 60 {
+            *entry = (now, 0);
+        }
+        if entry.1 >= per_minute {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -43,6 +70,7 @@ pub struct AppState {
     pub db: PgPool,
     pub events: Arc<DashMap<String, broadcast::Sender<ServerEvent>>>,
     pub nonces: Arc<DashMap<String, i64>>,
+    pub rate: Arc<RateLimiter>,
 }
 
 impl AppState {
@@ -51,6 +79,7 @@ impl AppState {
             db,
             events: Arc::new(DashMap::new()),
             nonces: Arc::new(DashMap::new()),
+            rate: Arc::new(RateLimiter::default()),
         }
     }
 
@@ -87,7 +116,10 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/pairings/{pairing_id}/approve",
             post(handlers::approve_pairing),
         )
-        .route("/v1/spaces/{space}/keys", get(handlers::get_keys))
+        .route(
+            "/v1/spaces/{space}/keys",
+            get(handlers::get_keys).post(handlers::post_keys),
+        )
         .route(
             "/v1/spaces/{space}/ops",
             get(handlers::get_ops).post(handlers::post_ops),
@@ -131,5 +163,20 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
                 Json(json!({ "status": "error", "db": "unavailable" })),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RateLimiter;
+
+    #[test]
+    fn rate_limiter_enforces_the_window() {
+        let limiter = RateLimiter::default();
+        assert!(limiter.allow("dev_a", "status", 2));
+        assert!(limiter.allow("dev_a", "status", 2));
+        assert!(!limiter.allow("dev_a", "status", 2));
+        assert!(limiter.allow("dev_a", "command", 2));
+        assert!(limiter.allow("dev_b", "status", 2));
     }
 }
