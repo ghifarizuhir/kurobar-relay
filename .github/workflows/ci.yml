@@ -9,11 +9,27 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout relay
+        uses: actions/checkout@v4
+        with:
+          path: relay
+      - name: Checkout shared sync crates
+        uses: actions/checkout@v4
+        with:
+          repository: ghifarizuhir/kurobar-sync
+          path: kurobar-sync
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+        with:
+          workspaces: relay
+      - name: Format
+        working-directory: relay
+        run: cargo fmt --all --check
+      - name: Clippy
+        working-directory: relay
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        working-directory: relay
+        run: cargo test --workspace
