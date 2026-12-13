@@ -700,3 +700,251 @@ pub async fn revoke_device(
     }
     Ok(Json(json!({ "ok": true })))
 }
+
+const MAX_PRESENCE_BLOB: usize = 16 * 1024;
+
+fn validate_blob(nonce: &str, ciphertext: &str, sig: &str) -> ApiResult<()> {
+    if nonce.is_empty() || ciphertext.is_empty() || sig.is_empty() {
+        return Err(ApiError::bad_request(
+            "nonce, ciphertext, and sig are required",
+        ));
+    }
+    if ciphertext.len() > MAX_PRESENCE_BLOB {
+        return Err(ApiError::too_large("ciphertext is too large"));
+    }
+    b64_decode(nonce).map_err(ApiError::bad_request)?;
+    b64_decode(ciphertext).map_err(ApiError::bad_request)?;
+    b64_decode(sig).map_err(ApiError::bad_request)?;
+    Ok(())
+}
+
+pub async fn put_status(
+    State(state): State<AppState>,
+    Path(space_id): Path<String>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let auth = authenticate_http(&state, &headers, &method, &uri, &body).await?;
+    if auth.space_id != space_id {
+        return Err(ApiError::forbidden("wrong space"));
+    }
+    let req: PutStatusRequest = parse_body(&body)?;
+    validate_id(&req.kind, "kind")?;
+    if req.kind.len() > 32 {
+        return Err(ApiError::bad_request("kind is too long"));
+    }
+    validate_blob(&req.nonce, &req.ciphertext, &req.sig)?;
+    if req.updated_at <= 0 {
+        return Err(ApiError::bad_request("updated_at is required"));
+    }
+    let ciphertext = b64_decode(&req.ciphertext).map_err(ApiError::bad_request)?;
+    let sig = b64_decode(&req.sig).map_err(ApiError::bad_request)?;
+
+    sqlx::query(
+        "INSERT INTO device_status
+            (space_id, device_id, kind, nonce, ciphertext, sig, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (space_id, device_id, kind) DO UPDATE SET
+            nonce = excluded.nonce,
+            ciphertext = excluded.ciphertext,
+            sig = excluded.sig,
+            updated_at = excluded.updated_at,
+            received_at = now()
+         WHERE excluded.updated_at >= device_status.updated_at",
+    )
+    .bind(&space_id)
+    .bind(&auth.device_id)
+    .bind(&req.kind)
+    .bind(&req.nonce)
+    .bind(ciphertext)
+    .bind(sig)
+    .bind(req.updated_at)
+    .execute(&state.db)
+    .await?;
+
+    Ok(Json(json!({ "ok": true, "updated_at": req.updated_at })))
+}
+
+pub async fn get_status(
+    State(state): State<AppState>,
+    Path(space_id): Path<String>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> ApiResult<Json<Vec<StatusView>>> {
+    let auth = authenticate_http(&state, &headers, &method, &uri, &body).await?;
+    if auth.space_id != space_id {
+        return Err(ApiError::forbidden("wrong space"));
+    }
+    let rows = sqlx::query(
+        "SELECT s.device_id, d.name, d.platform, s.kind, s.nonce,
+                s.ciphertext, s.sig, s.updated_at
+         FROM device_status s
+         JOIN devices d ON d.id = s.device_id
+         WHERE s.space_id = $1 AND s.device_id <> $2 AND d.revoked_at IS NULL
+         ORDER BY s.updated_at DESC",
+    )
+    .bind(&space_id)
+    .bind(&auth.device_id)
+    .fetch_all(&state.db)
+    .await?;
+    let statuses = rows
+        .iter()
+        .map(|row| {
+            Ok(StatusView {
+                device_id: row.try_get("device_id")?,
+                device_name: row.try_get("name")?,
+                platform: row.try_get("platform")?,
+                kind: row.try_get("kind")?,
+                nonce: row.try_get("nonce")?,
+                ciphertext: b64_encode(row.try_get::<Vec<u8>, _>("ciphertext")?.as_slice()),
+                sig: b64_encode(row.try_get::<Vec<u8>, _>("sig")?.as_slice()),
+                updated_at: row.try_get("updated_at")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+    Ok(Json(statuses))
+}
+
+pub async fn post_command(
+    State(state): State<AppState>,
+    Path(space_id): Path<String>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> ApiResult<Json<PostCommandResponse>> {
+    let auth = authenticate_http(&state, &headers, &method, &uri, &body).await?;
+    if auth.space_id != space_id {
+        return Err(ApiError::forbidden("wrong space"));
+    }
+    let req: PostCommandRequest = parse_body(&body)?;
+    validate_device(&req.target_device_id)?;
+    validate_id(&req.command_id, "command_id")?;
+    validate_blob(&req.nonce, &req.ciphertext, &req.sig)?;
+    if req.created_at <= 0 {
+        return Err(ApiError::bad_request("created_at is required"));
+    }
+    if req.target_device_id == auth.device_id {
+        return Err(ApiError::bad_request("cannot target this device"));
+    }
+
+    let target: Option<Option<chrono::DateTime<Utc>>> =
+        sqlx::query_scalar("SELECT revoked_at FROM devices WHERE id = $1 AND space_id = $2")
+            .bind(&req.target_device_id)
+            .bind(&space_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(revoked_at) = target else {
+        return Err(ApiError::not_found("target device not found"));
+    };
+    if revoked_at.is_some() {
+        return Err(ApiError::conflict("target device is revoked"));
+    }
+
+    let ciphertext = b64_decode(&req.ciphertext).map_err(ApiError::bad_request)?;
+    let sig = b64_decode(&req.sig).map_err(ApiError::bad_request)?;
+    let inserted: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO remote_commands
+            (space_id, command_id, from_device_id, target_device_id,
+             nonce, ciphertext, sig, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (space_id, command_id) DO NOTHING
+         RETURNING seq",
+    )
+    .bind(&space_id)
+    .bind(&req.command_id)
+    .bind(&auth.device_id)
+    .bind(&req.target_device_id)
+    .bind(&req.nonce)
+    .bind(ciphertext)
+    .bind(sig)
+    .bind(req.created_at)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let seq = match inserted {
+        Some(seq) => seq,
+        None => {
+            sqlx::query_scalar(
+                "SELECT seq FROM remote_commands WHERE space_id = $1 AND command_id = $2",
+            )
+            .bind(&space_id)
+            .bind(&req.command_id)
+            .fetch_one(&state.db)
+            .await?
+        }
+    };
+
+    // Commands are ephemeral; keep at most a day of history for late pollers.
+    let _ = sqlx::query(
+        "DELETE FROM remote_commands
+         WHERE space_id = $1 AND received_at < now() - interval '24 hours'",
+    )
+    .bind(&space_id)
+    .execute(&state.db)
+    .await;
+
+    Ok(Json(PostCommandResponse { seq }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommandsQuery {
+    since: Option<i64>,
+    limit: Option<i64>,
+}
+
+pub async fn get_commands(
+    State(state): State<AppState>,
+    Path(space_id): Path<String>,
+    Query(query): Query<CommandsQuery>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> ApiResult<Json<CommandsResponse>> {
+    let auth = authenticate_http(&state, &headers, &method, &uri, &body).await?;
+    if auth.space_id != space_id {
+        return Err(ApiError::forbidden("wrong space"));
+    }
+    let since = query.since.unwrap_or(0).max(0);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let rows = sqlx::query(
+        "SELECT seq, command_id, from_device_id, target_device_id,
+                nonce, ciphertext, sig, created_at
+         FROM remote_commands
+         WHERE space_id = $1 AND target_device_id = $2 AND seq > $3
+         ORDER BY seq ASC
+         LIMIT $4",
+    )
+    .bind(&space_id)
+    .bind(&auth.device_id)
+    .bind(since)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut commands = Vec::with_capacity(rows.len());
+    for row in &rows {
+        commands.push(CommandView {
+            seq: row.try_get("seq")?,
+            command_id: row.try_get("command_id")?,
+            from_device_id: row.try_get("from_device_id")?,
+            target_device_id: row.try_get("target_device_id")?,
+            nonce: row.try_get("nonce")?,
+            ciphertext: b64_encode(row.try_get::<Vec<u8>, _>("ciphertext")?.as_slice()),
+            sig: b64_encode(row.try_get::<Vec<u8>, _>("sig")?.as_slice()),
+            created_at: row.try_get("created_at")?,
+        });
+    }
+    let has_more = commands.len() as i64 == limit;
+    let next = commands.last().map(|item| item.seq).unwrap_or(since);
+    Ok(Json(CommandsResponse {
+        commands,
+        next,
+        has_more,
+    }))
+}

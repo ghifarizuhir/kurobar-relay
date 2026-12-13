@@ -119,6 +119,61 @@ pub struct WrappedKeyView {
     pub wrapped_key: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct PutStatusRequest {
+    pub kind: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sig: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StatusView {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub kind: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sig: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PostCommandRequest {
+    pub target_device_id: String,
+    pub command_id: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sig: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PostCommandResponse {
+    pub seq: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommandView {
+    pub seq: i64,
+    pub command_id: String,
+    pub from_device_id: String,
+    pub target_device_id: String,
+    pub nonce: String,
+    pub ciphertext: String,
+    pub sig: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommandsResponse {
+    pub commands: Vec<CommandView>,
+    pub next: i64,
+    pub has_more: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct KeysResponse {
     pub keys: Vec<WrappedKeyView>,

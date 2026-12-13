@@ -88,6 +88,10 @@ METHOD\nPATH_AND_QUERY\nBASE64(SHA256(BODY))\nTIMESTAMP\nNONCE
 | `GET` | `/v1/spaces/{space}/ops?since=&limit=` | yes | Backfill |
 | `GET` | `/v1/spaces/{space}/devices` | yes | Device list |
 | `POST` | `/v1/spaces/{space}/devices/{id}/revoke` | yes | Revoke a device |
+| `PUT` | `/v1/spaces/{space}/status` | yes | Publish encrypted presence |
+| `GET` | `/v1/spaces/{space}/status` | yes | Latest presence of other devices |
+| `POST` | `/v1/spaces/{space}/commands` | yes | Queue a remote command |
+| `GET` | `/v1/spaces/{space}/commands?since=&limit=` | yes | Commands for this device |
 | `GET` | `/v1/ws` | first message | Real-time op/pairing events |
 
 Pairing token: 32 random bytes, base64url, SHA-256 hash stored in Postgres, TTL
@@ -165,6 +169,54 @@ Envelope:
 
 Merge semantics stay client-side: HLC + full-state LWW. `due` reminder status is
 derived, never transmitted.
+
+---
+
+### 7.1 Presence and remote commands
+
+Status is ephemeral; the relay keeps only the latest row per
+`(space, device, kind)`.
+
+```json
+PUT /v1/spaces/{space}/status
+{
+  "kind": "notch",
+  "updated_at": 1797165010,
+  "nonce": "base64...",
+  "ciphertext": "base64...",
+  "sig": "base64..."
+}
+```
+
+- Upsert only when `updated_at` is newer than the stored row.
+- `GET /status` returns every other active device in the space with
+  `device_id`, `device_name`, `platform`, `kind`, the blob, and `updated_at`.
+- Clients seal `NotchPresence` (media + volume) with the space key; the AAD is
+  `kurobar-status-v1:{device_id}:{kind}:{updated_at}` and the Ed25519 signature
+  covers AAD + nonce + ciphertext.
+
+Commands are queued per target device; the relay assigns a per-space `seq`:
+
+```json
+POST /v1/spaces/{space}/commands
+{
+  "target_device_id": "dev_...",
+  "command_id": "cmd_...",
+  "created_at": 1797165076,
+  "nonce": "base64...",
+  "ciphertext": "base64...",
+  "sig": "base64..."
+}
+```
+
+- Idempotent on `command_id`; a duplicate returns the original `seq`.
+- Target must belong to the space and must not be revoked.
+- `GET /commands?since=&limit=` returns commands targeted at the authenticated
+  device, ordered by `seq`, with `next` and `has_more`.
+- Commands older than 24 hours are removed opportunistically.
+- Client AAD: `kurobar-command-v1:{from}:{target}:{command_id}:{created_at}`.
+- The relay cannot read media, volume, or command arguments, and cannot replay
+  a command under another id because the AAD binds the id and target.
 
 ---
 

@@ -42,6 +42,7 @@ pub async fn authenticate_http(
     let device = load_device(&state.db, &device_id).await?;
     verify_ed25519(&device.ed25519_pub, &message, &signature).map_err(ApiError::unauthorized)?;
     register_nonce(state, &device_id, &nonce, timestamp)?;
+    touch_device(state, &device.device_id);
 
     Ok(device)
 }
@@ -63,7 +64,19 @@ pub async fn authenticate_ws(
     let message = ws_auth_message(space_id, device_id, timestamp, nonce);
     verify_ed25519(&device.ed25519_pub, &message, &signature).map_err(ApiError::unauthorized)?;
     register_nonce(state, device_id, nonce, timestamp)?;
+    touch_device(state, &device.device_id);
     Ok(device)
+}
+
+fn touch_device(state: &AppState, device_id: &str) {
+    let pool = state.db.clone();
+    let device_id = device_id.to_string();
+    tokio::spawn(async move {
+        let _ = sqlx::query("UPDATE devices SET last_seen_at = now() WHERE id = $1")
+            .bind(device_id)
+            .execute(&pool)
+            .await;
+    });
 }
 
 async fn load_device(pool: &PgPool, device_id: &str) -> Result<AuthenticatedDevice, ApiError> {

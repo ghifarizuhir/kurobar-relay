@@ -1,11 +1,11 @@
 # kurobar-relay
 
-Authenticated, encrypted relay for KuroBar sync. **Iteration 2** implements
-spaces, devices, pairing, an idempotent op log in PostgreSQL, WebSocket fan-out,
-and a CLI client.
+Authenticated, encrypted relay for KuroBar sync. Implements spaces, devices,
+pairing, an idempotent op log, ephemeral presence, remote media commands,
+WebSocket fan-out, and a CLI client.
 
-The relay stores ciphertext and metadata only. It never sees note contents or
-the space key.
+The relay stores ciphertext and metadata only. It never sees note contents,
+media titles, volume, command arguments, or the space key.
 
 ## What exists
 
@@ -13,7 +13,8 @@ the space key.
 - `crates/relay` — axum HTTP + WebSocket server, PostgreSQL op log.
 - `crates/cli` — `kurobar-cli` for init/pair/join/note/sync/watch.
 - `migrations/0001_init.sql` — spaces, devices, pairings, device keys, ops.
-- `docs/protocol-v1.md` — protocol, auth, pairing, ops, WS.
+- `migrations/0002_presence.sql` — device status, remote commands.
+- `docs/protocol-v1.md` — protocol, auth, pairing, ops, status/commands, WS.
 - `scripts/iteration2-e2e.sh` — two-device end-to-end test.
 
 ## Quick start with Docker
@@ -113,6 +114,10 @@ The script verifies:
 | `GET` | `/v1/spaces/{space}/ops?since=&limit=` |
 | `GET` | `/v1/spaces/{space}/devices` |
 | `POST` | `/v1/spaces/{space}/devices/{id}/revoke` |
+| `PUT` | `/v1/spaces/{space}/status` |
+| `GET` | `/v1/spaces/{space}/status` |
+| `POST` | `/v1/spaces/{space}/commands` |
+| `GET` | `/v1/spaces/{space}/commands?since=&limit=` |
 | `GET` | `/v1/ws` |
 
 Request signing and payload encryption are documented in

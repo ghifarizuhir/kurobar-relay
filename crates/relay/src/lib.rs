@@ -97,6 +97,14 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/spaces/{space}/devices/{device_id}/revoke",
             post(handlers::revoke_device),
         )
+        .route(
+            "/v1/spaces/{space}/status",
+            get(handlers::get_status).post(handlers::put_status),
+        )
+        .route(
+            "/v1/spaces/{space}/commands",
+            get(handlers::get_commands).post(handlers::post_command),
+        )
         .route("/v1/ws", get(ws::ws_handler))
         .with_state(state)
 }
